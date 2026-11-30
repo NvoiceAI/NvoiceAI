@@ -67,7 +67,7 @@ private:
     struct Impl;
     Impl* impl_;
 
-    bool startRecording(const std::string& outputDeviceName);
+    bool startRecording(const std::string& outputDeviceName = "");
     void stopRecording();
     bool processAudioFrame(Impl* s, float* output);
 };

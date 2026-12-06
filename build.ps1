@@ -175,12 +175,12 @@ Write-Host ""
 # Build the project
 Write-Host "Building project..." -ForegroundColor Blue
 Write-Host "  Building targets: nvoiceai_realtime_simple and offline_audio_processor" -ForegroundColor Yellow
-Write-Host "  Also building: nvoiceai_realtime_sherpa_asr and nvoiceai_realtime_sherpa_asr_c" -ForegroundColor Yellow
+Write-Host "  Also building: nvoiceai_realtime_sherpa_asr, nvoiceai_realtime_sherpa_asr_c and nvoiceai_realtime_sherpa_asr_overlay" -ForegroundColor Yellow
 Write-Host "  Note: nvoiceai_realtime_simple_c requires additional Windows compatibility work" -ForegroundColor Gray
 Write-Host "  Using parallel build for faster compilation..." -ForegroundColor Gray
 
 try {
-    $BuildTargets = @("nvoiceai_realtime_simple", "offline_audio_processor", "nvoiceai_realtime_sherpa_asr", "nvoiceai_realtime_sherpa_asr_c")
+    $BuildTargets = @("nvoiceai_realtime_simple", "offline_audio_processor", "nvoiceai_realtime_sherpa_asr", "nvoiceai_realtime_sherpa_asr_c", "nvoiceai_realtime_sherpa_asr_overlay")
     
     $BuildArgs = @("--build", ".", "--config", $BuildType)
     foreach ($target in $BuildTargets) {
@@ -272,4 +272,5 @@ Write-Host "To run the application, use:" -ForegroundColor Yellow
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_simple.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_c.exe" -ForegroundColor White
+Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_overlay.exe   (floating caption window)" -ForegroundColor White
 Write-Host ""

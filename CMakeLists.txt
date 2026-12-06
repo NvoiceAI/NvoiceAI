@@ -253,6 +253,38 @@ target_link_libraries(nvoiceai_realtime_sherpa_asr_c PRIVATE
 
 message(STATUS "Configured nvoiceai_realtime_sherpa_asr_c (C-style API) with speech recognition")
 
+# Build the C++ Sherpa ASR example as a floating caption window (Windows GUI application)
+if(WIN32)
+    add_executable(nvoiceai_realtime_sherpa_asr_overlay WIN32
+        examples/nvoiceai_realtime_sherpa_asr_overlay.cpp
+        ${SDK_SRC_DIR}/SherpaOnnxManager.cpp
+        ${UTILITIES_DIR}/ConfigLoader.cpp
+    )
+
+    target_include_directories(nvoiceai_realtime_sherpa_asr_overlay PRIVATE
+        ${SDK_INCLUDE_DIR}
+        ${UTILITIES_DIR}
+        ${PORTAUDIO_INCLUDE_DIRS}
+        ${SHERPA_ONNX_INCLUDE_DIRS}
+    )
+
+    target_link_directories(nvoiceai_realtime_sherpa_asr_overlay PRIVATE
+        ${SDK_LIB_DIR}
+        ${PORTAUDIO_LIBRARY_DIRS}
+        ${SHERPA_ONNX_LIBRARY_DIRS}
+    )
+
+    target_link_libraries(nvoiceai_realtime_sherpa_asr_overlay PRIVATE
+        ${SDK_LIB_DIR}/nvoiceai_sdk.lib
+        ${WEBRTC_APM_LINK_TARGETS}
+        ${PORTAUDIO_LIBRARIES}
+        ${SHERPA_ONNX_LIBRARIES}
+        spdlog::spdlog
+    )
+
+    message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay (C++) with speech recognition in a floating window")
+endif()
+
 # Real-time example with Cactus "needle" streaming speech recognition
 # cactus-needle is vendored under third_party/
 set(CACTUS_NEEDLE_ROOT "${SDK_ROOT}/third_party/cactus-needle/macos-arm64" CACHE PATH
@@ -334,6 +366,9 @@ message(STATUS "  - nvoiceai_realtime_simple_c (C API example)")
 message(STATUS "  - offline_audio_processor (batch processing)")
 message(STATUS "  - nvoiceai_realtime_sherpa_asr (C++ with speech recognition)")
 message(STATUS "  - nvoiceai_realtime_sherpa_asr_c (C-style with speech recognition)")
+if(WIN32)
+    message(STATUS "  - nvoiceai_realtime_sherpa_asr_overlay (C++ with speech recognition in a floating window)")
+endif()
 if(EXISTS "${CACTUS_NEEDLE_ROOT}/needle.h" AND EXISTS "${CACTUS_NEEDLE_ROOT}/libneedle.a")
     message(STATUS "  - nvoiceai_realtime_cactus_needle_asr (C API with streaming speech recognition)")
     message(STATUS "  - nvoiceai_realtime_cactus_needle_asr_fullduplex (C API, near+far ASR with 2-board GUI)")

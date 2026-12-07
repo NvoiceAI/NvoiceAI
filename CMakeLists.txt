@@ -253,7 +253,7 @@ target_link_libraries(nvoiceai_realtime_sherpa_asr_c PRIVATE
 
 message(STATUS "Configured nvoiceai_realtime_sherpa_asr_c (C-style API) with speech recognition")
 
-# Build the C++ Sherpa ASR example as a floating caption window (Windows GUI application)
+# Build the C++ Sherpa ASR example as two floating caption windows, near-end and far-end (Windows GUI application)
 if(WIN32)
     add_executable(nvoiceai_realtime_sherpa_asr_overlay WIN32
         examples/nvoiceai_realtime_sherpa_asr_overlay.cpp
@@ -282,7 +282,7 @@ if(WIN32)
         spdlog::spdlog
     )
 
-    message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay (C++) with speech recognition in a floating window")
+    message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay (C++) with near-end and far-end speech recognition in floating windows")
 endif()
 
 # Real-time example with Cactus "needle" streaming speech recognition
@@ -367,7 +367,7 @@ message(STATUS "  - offline_audio_processor (batch processing)")
 message(STATUS "  - nvoiceai_realtime_sherpa_asr (C++ with speech recognition)")
 message(STATUS "  - nvoiceai_realtime_sherpa_asr_c (C-style with speech recognition)")
 if(WIN32)
-    message(STATUS "  - nvoiceai_realtime_sherpa_asr_overlay (C++ with speech recognition in a floating window)")
+    message(STATUS "  - nvoiceai_realtime_sherpa_asr_overlay (C++ with near-end and far-end speech recognition in floating windows)")
 endif()
 if(EXISTS "${CACTUS_NEEDLE_ROOT}/needle.h" AND EXISTS "${CACTUS_NEEDLE_ROOT}/libneedle.a")
     message(STATUS "  - nvoiceai_realtime_cactus_needle_asr (C API with streaming speech recognition)")

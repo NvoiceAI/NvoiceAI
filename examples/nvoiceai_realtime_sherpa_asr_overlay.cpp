@@ -1,12 +1,18 @@
 // Floating caption overlay for the Sherpa ASR example (Windows only).
 //
-// A small always-on-top window shows the recognized speech the way
-// nvoiceai_realtime_sherpa_asr prints it to the console. It stays above other
-// applications and never takes the keyboard focus away from them.
+// Two small always-on-top windows show the recognized speech the way
+// nvoiceai_realtime_sherpa_asr prints it to the console:
 //
-//   - Drag the window to move it
-//   - Drag the bottom-right corner to resize it
-//   - Click the "x" in the top-right corner to quit
+//   - Left window : near-end speech (the microphone, after echo cancellation)
+//   - Right window: far-end speech (the system audio), in a smaller font
+//
+// Each window has its own speech recognizer running on its own thread, so both
+// update at the same time. The windows stay above other applications and never
+// take the keyboard focus away from them.
+//
+//   - Drag a window to move it
+//   - Drag its bottom-right corner to resize it
+//   - Click the "x" in its top-right corner to close it (closing both quits)
 
 #define UNICODE
 #define NOMINMAX
@@ -14,11 +20,17 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <deque>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -29,27 +41,48 @@
 
 namespace {
 
-const wchar_t kTitle[] = L"NvoiceAI Captions";
 const wchar_t kWindowClass[] = L"NvoiceAiCaptionOverlay";
-const size_t kMaxLines = 20;                    // finished captions kept, the window shows the latest that fit
-const BYTE kOpacity = 215;                      // 0 = invisible, 255 = opaque
+const wchar_t kErrorTitle[] = L"NvoiceAI Captions";
+const size_t kMaxLines = 20;                     // finished captions kept, a window shows the latest that fit
+const size_t kMaxPendingSamples = 16000 * 30;    // audio waiting for recognition, about 30 s
+const BYTE kOpacity = 215;                       // 0 = invisible, 255 = opaque
 const COLORREF kBackground = RGB(16, 16, 16);
 const COLORREF kTextColor = RGB(255, 255, 255);
-const COLORREF kDimColor = RGB(160, 160, 160);  // caption still being spoken, status and controls
+const COLORREF kDimColor = RGB(160, 160, 160);   // caption still being spoken, status and controls
 const UINT kTopmostIntervalMs = 1000;
+const UINT kStartupFailed = WM_APP + 1;
 
-struct Captions {
-    std::mutex mutex;
+// One caption window together with the speech recognizer that feeds it
+struct Channel {
+    const wchar_t* title;
+    const wchar_t* listening_status;
+    int font_size;  // pixels at 100% display scaling
+
+    HWND window = nullptr;
+    HFONT font = nullptr;
+    std::atomic<bool> closed{false};
+
+    // Captions, shared between the recognition thread and the UI thread
+    std::mutex captions_mutex;
     std::deque<std::wstring> lines;  // finished segments, oldest first
     std::wstring partial;            // segment still being spoken
     std::wstring status;             // shown while there is no caption yet
     int segment_index = 0;
+
+    // Audio handed over by the SDK audio thread, waiting for the recognition thread
+    std::mutex audio_mutex;
+    std::condition_variable audio_ready;
+    std::vector<float> pending;
+
+    SherpaOnnxManager asr;
+    std::thread recognizer;
 };
 
-Captions g_captions;
-HWND g_window = nullptr;
-HFONT g_font = nullptr;
+using Channels = std::array<Channel*, 2>;  // near-end, far-end
+
 int g_dpi = 96;
+int g_open_windows = 0;
+std::atomic<bool> g_recognizing{false};
 
 int Scale(int value) {
     return MulDiv(value, g_dpi, 96);
@@ -62,45 +95,104 @@ std::wstring Widen(const std::string& utf8) {
     return wide;
 }
 
-void SetStatus(const wchar_t* status) {
+void SetStatus(Channel& channel, const wchar_t* status) {
     {
-        std::lock_guard<std::mutex> lock(g_captions.mutex);
-        g_captions.status = status;
+        std::lock_guard<std::mutex> lock(channel.captions_mutex);
+        channel.status = status;
     }
-    InvalidateRect(g_window, nullptr, FALSE);
+    InvalidateRect(channel.window, nullptr, FALSE);
 }
 
-// Called from the SDK audio thread with the text recognized so far in the current segment
-void ShowRecognizedText(std::string text, bool segment_finished) {
+// Called from a recognition thread with the text recognized so far in the current segment
+void ShowRecognizedText(Channel& channel, std::string text, bool segment_finished) {
     // Lowercase for display like the console example (ASCII only, which keeps UTF-8 intact)
     for (char& c : text) {
         if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
     }
 
     {
-        std::lock_guard<std::mutex> lock(g_captions.mutex);
+        std::lock_guard<std::mutex> lock(channel.captions_mutex);
         std::wstring caption;
         if (!text.empty()) {
-            caption = std::to_wstring(g_captions.segment_index) + L": " + Widen(text);
+            caption = std::to_wstring(channel.segment_index) + L": " + Widen(text);
         }
 
         if (!segment_finished) {
-            if (caption == g_captions.partial) return;
-            g_captions.partial = caption;
+            if (caption == channel.partial) return;
+            channel.partial = caption;
         } else {
-            if (caption.empty() && g_captions.partial.empty()) return;
-            g_captions.partial.clear();
+            if (caption.empty() && channel.partial.empty()) return;
+            channel.partial.clear();
             if (!caption.empty()) {
-                g_captions.lines.push_back(caption);
-                g_captions.segment_index++;
-                if (g_captions.lines.size() > kMaxLines) g_captions.lines.pop_front();
+                channel.lines.push_back(caption);
+                channel.segment_index++;
+                if (channel.lines.size() > kMaxLines) channel.lines.pop_front();
             }
         }
     }
-    InvalidateRect(g_window, nullptr, FALSE);
+    InvalidateRect(channel.window, nullptr, FALSE);
 }
 
-// Speech recognition callback - integrates ASR into audio processing pipeline
+// Recognition thread of one channel: turns the audio queued by the SDK callback into captions
+void RecognizeLoop(Channel& channel) {
+    std::vector<float> samples;
+    std::string last_text;
+
+    for (;;) {
+        {
+            std::unique_lock<std::mutex> lock(channel.audio_mutex);
+            channel.audio_ready.wait(lock, [&] { return !channel.pending.empty() || !g_recognizing; });
+            if (!g_recognizing) return;
+            samples.clear();
+            samples.swap(channel.pending);
+        }
+
+        channel.asr.AcceptWaveform(samples.data(), static_cast<int32_t>(samples.size()));
+        channel.asr.DecodeUntilReady();
+        std::string text = channel.asr.GetResultText();
+
+        if (channel.asr.IsEndpoint()) {
+            // End of speech: the segment becomes a finished caption line
+            ShowRecognizedText(channel, text, true);
+            last_text.clear();
+            channel.asr.ResetStream();
+        } else if (text != last_text) {
+            ShowRecognizedText(channel, text, false);
+            last_text = text;
+        }
+    }
+}
+
+void StartRecognizers(const Channels& channels) {
+    g_recognizing = true;
+    for (Channel* channel : channels) {
+        channel->recognizer = std::thread(RecognizeLoop, std::ref(*channel));
+    }
+}
+
+void StopRecognizers(const Channels& channels) {
+    g_recognizing = false;
+    for (Channel* channel : channels) {
+        { std::lock_guard<std::mutex> lock(channel->audio_mutex); }
+        channel->audio_ready.notify_one();
+        if (channel->recognizer.joinable()) channel->recognizer.join();
+    }
+}
+
+void QueueAudio(Channel& channel, const float* samples, size_t frames) {
+    if (channel.closed || !samples) return;
+    {
+        std::lock_guard<std::mutex> lock(channel.audio_mutex);
+        // Recognition cannot keep up: skip the backlog rather than fall further and further behind
+        if (channel.pending.size() > kMaxPendingSamples) channel.pending.clear();
+        channel.pending.insert(channel.pending.end(), samples, samples + frames);
+    }
+    channel.audio_ready.notify_one();
+}
+
+// Speech recognition callback - integrates ASR into audio processing pipeline.
+// It only hands the audio over to the recognition threads, so that neither the audio
+// processing nor the other window ever waits for a recognizer.
 void capture_postprocess_callback(
     const float* mic,
     const float* nearend,
@@ -111,24 +203,9 @@ void capture_postprocess_callback(
 
     if (!user_data) return;
 
-    SherpaOnnxManager* asr_manager = reinterpret_cast<SherpaOnnxManager*>(user_data);
-
-    // Accept the processed near-end audio for speech recognition
-    asr_manager->AcceptWaveform(nearend, static_cast<int32_t>(frames));
-    asr_manager->DecodeUntilReady();
-
-    static std::string last_text;  // only used by the audio thread
-    std::string text = asr_manager->GetResultText();
-
-    if (asr_manager->IsEndpoint()) {
-        // End of speech: the segment becomes a finished caption line
-        ShowRecognizedText(text, true);
-        last_text.clear();
-        asr_manager->ResetStream();
-    } else if (text != last_text) {
-        ShowRecognizedText(text, false);
-        last_text = text;
-    }
+    const Channels& channels = *reinterpret_cast<const Channels*>(user_data);
+    QueueAudio(*channels[0], nearend, frames);
+    QueueAudio(*channels[1], farend, frames);
 }
 
 RECT CloseButtonRect(const RECT& client) {
@@ -141,13 +218,13 @@ RECT ResizeGripRect(const RECT& client) {
     return {client.right - size, client.bottom - size, client.right, client.bottom};
 }
 
-void Paint(HDC dc, const RECT& client) {
+void Paint(HDC dc, const RECT& client, Channel& channel) {
     HBRUSH background = CreateSolidBrush(kBackground);
     FillRect(dc, &client, background);
     DeleteObject(background);
 
     int saved = SaveDC(dc);
-    SelectObject(dc, g_font);
+    SelectObject(dc, channel.font);
     SetBkMode(dc, TRANSPARENT);
 
     // Close button and resize grip
@@ -167,12 +244,12 @@ void Paint(HDC dc, const RECT& client) {
     // Newest text first: it is drawn at the bottom and older lines stack up above it
     std::vector<std::pair<std::wstring, COLORREF>> items;
     {
-        std::lock_guard<std::mutex> lock(g_captions.mutex);
-        if (!g_captions.partial.empty()) items.emplace_back(g_captions.partial, kDimColor);
-        for (auto it = g_captions.lines.rbegin(); it != g_captions.lines.rend(); ++it) {
+        std::lock_guard<std::mutex> lock(channel.captions_mutex);
+        if (!channel.partial.empty()) items.emplace_back(channel.partial, kDimColor);
+        for (auto it = channel.lines.rbegin(); it != channel.lines.rend(); ++it) {
             items.emplace_back(*it, kTextColor);
         }
-        if (items.empty() && !g_captions.status.empty()) items.emplace_back(g_captions.status, kDimColor);
+        if (items.empty() && !channel.status.empty()) items.emplace_back(channel.status, kDimColor);
     }
 
     int padding = Scale(12);
@@ -205,6 +282,8 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
     static POINT drag_start;  // screen position of the mouse when the drag began
     static RECT drag_rect;    // window rectangle when the drag began
 
+    Channel* channel = reinterpret_cast<Channel*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+
     switch (msg) {
         case WM_MOUSEACTIVATE:
             // Keep the focus in the application underneath (e.g. a game)
@@ -229,7 +308,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         }
 
         case WM_MOUSEMOVE: {
-            if (drag == Drag::None) break;
+            if (drag == Drag::None || GetCapture() != hwnd) break;
             POINT pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
             ClientToScreen(hwnd, &pt);
             int dx = pt.x - drag_start.x;
@@ -280,6 +359,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             return 1;
 
         case WM_PAINT: {
+            if (!channel) break;
             PAINTSTRUCT ps;
             HDC dc = BeginPaint(hwnd, &ps);
             RECT client;
@@ -289,7 +369,7 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             HDC buffer_dc = CreateCompatibleDC(dc);
             HBITMAP buffer = CreateCompatibleBitmap(dc, client.right, client.bottom);
             HGDIOBJ old_bitmap = SelectObject(buffer_dc, buffer);
-            Paint(buffer_dc, client);
+            Paint(buffer_dc, client, *channel);
             BitBlt(dc, 0, 0, client.right, client.bottom, buffer_dc, 0, 0, SRCCOPY);
             SelectObject(buffer_dc, old_bitmap);
             DeleteObject(buffer);
@@ -300,19 +380,46 @@ LRESULT CALLBACK OverlayProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         }
 
         case WM_CLOSE:
-            // The window is destroyed by WinMain once the audio processing has stopped
+            // Closing a window stops its recognition; the windows are destroyed by WinMain
+            // once the audio processing has stopped
+            if (channel && !channel->closed.exchange(true)) {
+                ShowWindow(hwnd, SW_HIDE);
+                if (--g_open_windows == 0) PostQuitMessage(0);
+            }
+            return 0;
+
+        case kStartupFailed:
             PostQuitMessage(0);
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
 
-bool CreateOverlay(HINSTANCE instance) {
-    g_dpi = static_cast<int>(GetDpiForSystem());
+bool CreateOverlay(HINSTANCE instance, Channel& channel, int x, int y, int width, int height) {
     // Microsoft YaHei UI covers Latin and Chinese itself, so both render with one consistent weight
-    g_font = CreateFontW(-Scale(20), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                         DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+    channel.font = CreateFontW(-Scale(channel.font_size), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+
+    // TOPMOST keeps it above other applications, NOACTIVATE keeps the focus in them,
+    // LAYERED makes it translucent and APPWINDOW gives it a taskbar button
+    channel.window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_APPWINDOW,
+                                     kWindowClass, channel.title, WS_POPUP | WS_SYSMENU,
+                                     x, y, width, height, nullptr, nullptr, instance, nullptr);
+    if (!channel.window) return false;
+
+    SetWindowLongPtrW(channel.window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&channel));
+    SetLayeredWindowAttributes(channel.window, 0, kOpacity, LWA_ALPHA);
+    SetTimer(channel.window, 1, kTopmostIntervalMs, nullptr);
+    g_open_windows++;
+    SetStatus(channel, L"Loading speech model...");
+    ShowWindow(channel.window, SW_SHOWNOACTIVATE);
+    UpdateWindow(channel.window);
+    return true;
+}
+
+bool CreateOverlays(HINSTANCE instance, const Channels& channels) {
+    g_dpi = static_cast<int>(GetDpiForSystem());
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -322,25 +429,20 @@ bool CreateOverlay(HINSTANCE instance) {
     wc.lpszClassName = kWindowClass;
     if (!RegisterClassExW(&wc)) return false;
 
-    // Start like subtitles: centered near the bottom of the primary screen
+    // Start like subtitles: side by side, centered near the bottom of the primary screen
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int width = std::min(Scale(720), static_cast<int>(work.right - work.left));
+    int work_width = work.right - work.left;
+    int gap = Scale(16);
+    int width = std::min(Scale(560), (work_width - gap) / 2);
     int height = Scale(140);
-    int x = work.left + (work.right - work.left - width) / 2;
+    int x = work.left + (work_width - 2 * width - gap) / 2;
     int y = work.bottom - height - Scale(60);
 
-    // TOPMOST keeps it above other applications, NOACTIVATE keeps the focus in them,
-    // LAYERED makes it translucent and APPWINDOW gives it a taskbar button
-    g_window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_APPWINDOW,
-                               kWindowClass, kTitle, WS_POPUP | WS_SYSMENU,
-                               x, y, width, height, nullptr, nullptr, instance, nullptr);
-    if (!g_window) return false;
-
-    SetLayeredWindowAttributes(g_window, 0, kOpacity, LWA_ALPHA);
-    SetTimer(g_window, 1, kTopmostIntervalMs, nullptr);
-    ShowWindow(g_window, SW_SHOWNOACTIVATE);
-    UpdateWindow(g_window);
+    for (Channel* channel : channels) {
+        if (!CreateOverlay(instance, *channel, x, y, width, height)) return false;
+        x += width + gap;
+    }
     return true;
 }
 
@@ -361,9 +463,47 @@ void EnterSdkFolder(const std::filesystem::path& config_file) {
     }
 }
 
+// Loads the speech models and starts the real-time audio processing.
+// Returns an error message, which is empty on success.
+std::wstring StartRecognition(const std::string& config_file_path, const Channels& channels,
+                              std::unique_ptr<NvoiceAiSdk>& sdk) {
+    // Load configuration
+    if (!ConfigLoader::load(config_file_path)) {
+        return L"Failed to load the configuration file:\n" + Widen(config_file_path);
+    }
+    const auto& sherpa_config = ConfigLoader::getSherpaOnnxConfig();
+    if (!sherpa_config.enabled) {
+        return L"Speech recognition (sherpa_onnx) is disabled in:\n" + Widen(config_file_path);
+    }
+
+    // Initialize one ASR manager per window, so that they can recognize at the same time
+    for (Channel* channel : channels) {
+        if (!channel->asr.Init(sherpa_config)) {
+            return L"Failed to initialize SherpaOnnx ASR.\nCheck that the model files are in:\n" +
+                   Widen(sherpa_config.model_dir);
+        }
+    }
+
+    // Create SDK instance and initialize audio processing (AEC/NS/Gain) from the configuration file
+    sdk = std::make_unique<NvoiceAiSdk>(config_file_path);
+    sdk->setLoggingLevel(LOGGING_LEVEL);
+    if (!sdk->initAudioProcessing(config_file_path)) {
+        return L"Failed to initialize audio processing";
+    }
+
+    // Start real-time audio processing with ASR callback
+    StartRecognizers(channels);
+    if (!sdk->start(capture_postprocess_callback, const_cast<Channels*>(&channels))) {
+        return L"Failed to start audio capture.\nCheck the microphone in Windows Sound settings.";
+    }
+    for (Channel* channel : channels) {
+        SetStatus(*channel, channel->listening_status);
+    }
+    return L"";
+}
+
 int Fail(const std::wstring& message) {
-    if (g_window) ShowWindow(g_window, SW_HIDE);
-    MessageBoxW(nullptr, message.c_str(), kTitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxW(nullptr, message.c_str(), kErrorTitle, MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return -1;
 }
 
@@ -378,50 +518,36 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     std::string config_file_path = (__argc == 2) ? __argv[1] : "configs/config_sherpa_asr.json";
     EnterSdkFolder(config_file_path);
 
-    if (!CreateOverlay(instance)) {
-        return Fail(L"Failed to create the caption window");
-    }
-    SetStatus(L"Loading speech model...");
-    UpdateWindow(g_window);
+    // The system audio usually speaks much more than the user, so its captions are smaller
+    Channel nearend{L"NvoiceAI Captions - Microphone", L"Listening to the microphone...", 20};
+    Channel farend{L"NvoiceAI Captions - System audio", L"Listening to the system audio...", 15};
+    const Channels channels{&nearend, &farend};
+    std::unique_ptr<NvoiceAiSdk> sdk;
 
-    // Load configuration
-    if (!ConfigLoader::load(config_file_path)) {
-        return Fail(L"Failed to load the configuration file:\n" + Widen(config_file_path));
-    }
-    const auto& sherpa_config = ConfigLoader::getSherpaOnnxConfig();
-    if (!sherpa_config.enabled) {
-        return Fail(L"Speech recognition (sherpa_onnx) is disabled in:\n" + Widen(config_file_path));
+    if (!CreateOverlays(instance, channels)) {
+        return Fail(L"Failed to create the caption windows");
     }
 
-    // Initialize ASR manager
-    SherpaOnnxManager asr_manager;
-    if (!asr_manager.Init(sherpa_config)) {
-        return Fail(L"Failed to initialize SherpaOnnx ASR.\nCheck that the model files are in:\n" +
-                    Widen(sherpa_config.model_dir));
-    }
+    // Load the models in the background, so that the windows are usable right away
+    std::wstring error;
+    std::thread startup([&] {
+        error = StartRecognition(config_file_path, channels, sdk);
+        if (!error.empty()) PostMessageW(nearend.window, kStartupFailed, 0, 0);
+    });
 
-    // Create SDK instance and initialize audio processing (AEC/NS/Gain) from the configuration file
-    NvoiceAiSdk sdk(config_file_path);
-    sdk.setLoggingLevel(LOGGING_LEVEL);
-    if (!sdk.initAudioProcessing(config_file_path)) {
-        return Fail(L"Failed to initialize audio processing");
-    }
-
-    // Start real-time audio processing with ASR callback
-    if (!sdk.start(capture_postprocess_callback, &asr_manager)) {
-        return Fail(L"Failed to start audio capture.\nCheck the microphone in Windows Sound settings.");
-    }
-    SetStatus(L"Listening...");
-
-    // Run until the window is closed
+    // Run until the windows are closed
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
 
-    sdk.stop();
-    DestroyWindow(g_window);
-    DeleteObject(g_font);
-    return 0;
+    startup.join();
+    if (sdk) sdk->stop();
+    StopRecognizers(channels);
+    for (Channel* channel : channels) {
+        DestroyWindow(channel->window);
+        DeleteObject(channel->font);
+    }
+    return error.empty() ? 0 : Fail(error);
 }

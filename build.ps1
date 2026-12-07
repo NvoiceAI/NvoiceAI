@@ -272,5 +272,5 @@ Write-Host "To run the application, use:" -ForegroundColor Yellow
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_simple.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_c.exe" -ForegroundColor White
-Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_overlay.exe   (floating caption window)" -ForegroundColor White
+Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_overlay.exe" -ForegroundColor White
 Write-Host ""

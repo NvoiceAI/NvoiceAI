@@ -218,7 +218,7 @@ The build produces up to 7 executables depending on the platforms:
 - `nvoiceai_realtime_simple_c` - C API version of the example that saves the audio files [macOS]
 - `nvoiceai_realtime_sherpa_asr` - C++ version of the example with speech recognition [macOS/Windows]
 - `nvoiceai_realtime_sherpa_asr_c` - C API version of the example with speech recognition [macOS/Windows]
-- `nvoiceai_realtime_sherpa_asr_overlay` - C++ version of the example with speech recognition shown in a floating caption window [Windows]
+- `nvoiceai_realtime_sherpa_asr_overlay` - C++ version of the example with near-end and far-end speech recognition shown in two floating caption windows [Windows]
 - `nvoiceai_realtime_cactus_needle_asr` - C API version of the example with Cactus needle streaming speech recognition [macOS]
 - `offline_audio_processor` - Batch processing tool for recorded audio files [macOS/Windows]
 
@@ -245,15 +245,15 @@ The examples:
 - Apply audio processing (AEC, NS and AGC)
 - Process audio through the customized capture postprocess callback (empty by default), as demostrated by the examples.
 
-#### Floating caption window (Windows)
+#### Floating caption windows (Windows)
 
-`nvoiceai_realtime_sherpa_asr_overlay` runs the same pipeline as `nvoiceai_realtime_sherpa_asr`, but shows the recognized speech in a small translucent window instead of the console. The window stays on top of other applications without taking the keyboard focus from them, so it can be used while playing a game or watching a video.
+`nvoiceai_realtime_sherpa_asr_overlay` runs the same pipeline as `nvoiceai_realtime_sherpa_asr`, but shows the recognized speech in two small translucent windows instead of the console:
 
 ```powershell
   .\build\Release\nvoiceai_realtime_sherpa_asr_overlay.exe [configs\config_sherpa_asr.json]
 ```
 
-- Drag the window to move it, drag its bottom-right corner to resize it, and click the `x` in its top-right corner (or close it from the taskbar) to quit
+- Drag a window to move it, drag its bottom-right corner to resize it, and click the `x` in its top-right corner (or close it from the taskbar) to close it. The example quits when both windows are closed
 - Finished sentences are shown in white, the sentence still being spoken in grey
 - It can also be started by double-clicking the executable: the default configuration is then located from the folder of the executable
 

@@ -191,9 +191,9 @@ brew install cmake pkg-config libsndfile portaudio blackhole-2ch
 
 **Windows Audio Configuration:**
 
-Install VB-Audio Virtual Cable (https://vb-audio.com/Cable/index.htm free)
-Set it as the system playback device (In Sound settings, specify CABLE In for output and CABLE Output for input)
-The SDK audio stack will capture system audio through the virtual cable
+No virtual audio device is needed. The SDK captures:
+- the microphone that is set as the default input device in the Windows Sound settings
+- the system audio played on the default output device and on the default communications device (the one call applications such as Microsoft Teams use), including the voice of a call
 
 ### Building the SDK Examples
 

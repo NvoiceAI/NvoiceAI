@@ -1,10 +1,13 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.14)
 project(NvoiceAiRealtimeSimple)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
+
+# Enable FetchContent for automatic dependency fetching
+include(FetchContent)
 
 # Prioritize Homebrew packages (macOS) to avoid conda/system package conflicts
 if(APPLE)
@@ -253,7 +256,101 @@ target_link_libraries(nvoiceai_realtime_sherpa_asr_c PRIVATE
 
 message(STATUS "Configured nvoiceai_realtime_sherpa_asr_c (C-style API) with speech recognition")
 
-# Build the C++ Sherpa ASR example as two floating caption windows, near-end and far-end (Windows GUI application)
+# Cross-platform C++ Sherpa ASR example with floating caption windows using Dear ImGui
+# Works on Windows, macOS, and Linux
+# Configure Dear ImGui (fetch from GitHub if not found locally)
+find_package(imgui CONFIG QUIET)
+if(NOT imgui_FOUND)
+    message(STATUS "Dear ImGui not found locally, fetching from GitHub...")
+    FetchContent_Declare(imgui
+        GIT_REPOSITORY https://github.com/ocornut/imgui.git
+        GIT_TAG v1.90.9  # Latest stable version
+    )
+    FetchContent_MakeAvailable(imgui)
+    # Create a simple library target for ImGui
+    add_library(imgui_lib STATIC
+        ${imgui_SOURCE_DIR}/imgui.cpp
+        ${imgui_SOURCE_DIR}/imgui_demo.cpp
+        ${imgui_SOURCE_DIR}/imgui_draw.cpp
+        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
+        ${imgui_SOURCE_DIR}/imgui_tables.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_glfw.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
+    )
+    target_include_directories(imgui_lib PUBLIC 
+        ${imgui_SOURCE_DIR} 
+        ${imgui_SOURCE_DIR}/backends
+        ${GLFW_INCLUDE_DIRS}
+    )
+    target_link_libraries(imgui_lib PUBLIC glfw OpenGL::GL)
+    set(IMGUI_INCLUDE_DIRS ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
+    set(IMGUI_LIB imgui_lib)
+else()
+    set(IMGUI_LIB imgui::imgui)
+    get_target_property(IMGUI_INCLUDE_DIRS imgui::imgui INTERFACE_INCLUDE_DIRECTORIES)
+endif()
+
+# Fetch GLM for math utilities
+FetchContent_Declare(glm
+    GIT_REPOSITORY https://github.com/g-truc/glm.git
+    GIT_TAG 1.0.1  # Latest stable version
+)
+FetchContent_MakeAvailable(glm)
+
+# Find GLFW (required, should be installed via Homebrew on macOS)
+find_package(glfw3 3.3 REQUIRED)
+find_package(OpenGL REQUIRED)
+
+add_executable(nvoiceai_realtime_sherpa_asr_overlay_imgui
+    examples/nvoiceai_realtime_sherpa_asr_overlay_imgui.cpp
+    ${SDK_SRC_DIR}/SherpaOnnxManager.cpp
+    ${UTILITIES_DIR}/ConfigLoader.cpp
+)
+
+target_include_directories(nvoiceai_realtime_sherpa_asr_overlay_imgui PRIVATE
+    ${SDK_INCLUDE_DIR}
+    ${UTILITIES_DIR}
+    ${PORTAUDIO_INCLUDE_DIRS}
+    ${SNDFILE_INCLUDE_DIRS}
+    ${SHERPA_ONNX_INCLUDE_DIRS}
+    ${IMGUI_INCLUDE_DIRS}
+    ${glm_SOURCE_DIR}
+)
+
+target_link_directories(nvoiceai_realtime_sherpa_asr_overlay_imgui PRIVATE
+    ${SDK_LIB_DIR}
+    ${PORTAUDIO_LIBRARY_DIRS}
+    ${SNDFILE_LIBRARY_DIRS}
+    ${SHERPA_ONNX_LIBRARY_DIRS}
+)
+
+target_link_libraries(nvoiceai_realtime_sherpa_asr_overlay_imgui PRIVATE
+    # Full path to the static archive: a bare -lnvoiceai_sdk would pick the stale dylib on macOS
+    $<IF:$<PLATFORM_ID:Windows>,${SDK_LIB_DIR}/nvoiceai_sdk.lib,${SDK_LIB_DIR}/libnvoiceai_sdk.a>
+    ${WEBRTC_APM_LINK_TARGETS}
+    ${PORTAUDIO_LIBRARIES}
+    ${SNDFILE_LIBRARIES}
+    ${SHERPA_ONNX_LIBRARIES}
+    spdlog::spdlog
+    ${IMGUI_LIB}
+    glfw
+    OpenGL::GL
+)
+
+target_link_directories(nvoiceai_realtime_sherpa_asr_overlay_imgui PRIVATE
+    ${SDK_LIB_DIR}
+)
+
+# Set C++ standard
+set_target_properties(nvoiceai_realtime_sherpa_asr_overlay_imgui PROPERTIES
+    CXX_STANDARD 17
+    CXX_STANDARD_REQUIRED ON
+)
+
+message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay_imgui (C++ cross-platform with ImGui)")
+message(STATUS "  Dear ImGui will be automatically fetched from GitHub if not installed locally")
+
+# Windows-only: Build the original C++ Sherpa ASR example as two floating caption windows (Windows native GUI)
 if(WIN32)
     add_executable(nvoiceai_realtime_sherpa_asr_overlay WIN32
         examples/nvoiceai_realtime_sherpa_asr_overlay.cpp
@@ -285,7 +382,7 @@ if(WIN32)
         spdlog::spdlog
     )
 
-    message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay (C++) with near-end and far-end speech recognition in floating windows")
+    message(STATUS "Configured nvoiceai_realtime_sherpa_asr_overlay (C++ Windows native GUI)")
 endif()
 
 # Real-time example with Cactus "needle" streaming speech recognition

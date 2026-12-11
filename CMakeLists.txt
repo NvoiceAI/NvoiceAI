@@ -265,12 +265,14 @@ if(WIN32)
         ${SDK_INCLUDE_DIR}
         ${UTILITIES_DIR}
         ${PORTAUDIO_INCLUDE_DIRS}
+        ${SNDFILE_INCLUDE_DIRS}
         ${SHERPA_ONNX_INCLUDE_DIRS}
     )
 
     target_link_directories(nvoiceai_realtime_sherpa_asr_overlay PRIVATE
         ${SDK_LIB_DIR}
         ${PORTAUDIO_LIBRARY_DIRS}
+        ${SNDFILE_LIBRARY_DIRS}
         ${SHERPA_ONNX_LIBRARY_DIRS}
     )
 
@@ -278,6 +280,7 @@ if(WIN32)
         ${SDK_LIB_DIR}/nvoiceai_sdk.lib
         ${WEBRTC_APM_LINK_TARGETS}
         ${PORTAUDIO_LIBRARIES}
+        ${SNDFILE_LIBRARIES}
         ${SHERPA_ONNX_LIBRARIES}
         spdlog::spdlog
     )

@@ -10,6 +10,9 @@
 // update at the same time. The windows stay above other applications and never
 // take the keyboard focus away from them.
 //
+// When enabled in the "output" section of the configuration file, the audio is
+// also saved as mic.wav, near.wav, far.wav and mix.wav, like nvoiceai_realtime_simple does.
+//
 //   - Drag a window to move it
 //   - Drag its bottom-right corner to resize it
 //   - Click the "x" in its top-right corner to close it (closing both quits)
@@ -33,6 +36,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include <sndfile.h>
 
 #include "NvoiceAiSdk.h"
 #include "ConfigLoader.h"
@@ -80,6 +85,15 @@ struct Channel {
 
 using Channels = std::array<Channel*, 2>;  // near-end, far-end
 
+// Audio files written by the SDK audio thread; a file that is not open is not written
+struct Recordings {
+    SNDFILE* mic = nullptr;      // microphone input
+    SNDFILE* nearend = nullptr;  // echo-cancelled near-end output
+    SNDFILE* farend = nullptr;   // far-end (system audio)
+    SNDFILE* mix = nullptr;      // mix of the near-end and far-end outputs
+};
+
+Recordings g_recordings;
 int g_dpi = 96;
 int g_open_windows = 0;
 std::atomic<bool> g_recognizing{false};
@@ -190,9 +204,43 @@ void QueueAudio(Channel& channel, const float* samples, size_t frames) {
     channel.audio_ready.notify_one();
 }
 
+// Creates the audio files in the given directory. Returns an error message, which is empty on success.
+std::wstring OpenRecordings(const std::string& directory, int sample_rate) {
+    const std::filesystem::path dir = Widen(directory);
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+
+    SF_INFO info{};
+    info.samplerate = sample_rate;
+    info.channels = 1;
+    info.format = SF_FORMAT_WAV | SF_FORMAT_PCM_16;
+
+    const struct { SNDFILE** file; const wchar_t* name; } files[] = {
+        {&g_recordings.mic, L"mic.wav"},
+        {&g_recordings.nearend, L"near.wav"},
+        {&g_recordings.farend, L"far.wav"},
+        {&g_recordings.mix, L"mix.wav"},
+    };
+    for (const auto& entry : files) {
+        const std::filesystem::path path = dir / entry.name;
+        *entry.file = sf_wchar_open(path.c_str(), SFM_WRITE, &info);
+        if (!*entry.file) {
+            return L"Failed to create the audio file:\n" + std::filesystem::absolute(path, ec).make_preferred().wstring();
+        }
+    }
+    return L"";
+}
+
+void CloseRecordings() {
+    for (SNDFILE** file : {&g_recordings.mic, &g_recordings.nearend, &g_recordings.farend, &g_recordings.mix}) {
+        if (*file) sf_close(*file);
+        *file = nullptr;
+    }
+}
+
 // Speech recognition callback - integrates ASR into audio processing pipeline.
-// It only hands the audio over to the recognition threads, so that neither the audio
-// processing nor the other window ever waits for a recognizer.
+// It saves the audio when that is enabled, and hands it over to the recognition threads, so
+// that neither the audio processing nor the other window ever waits for a recognizer.
 void capture_postprocess_callback(
     const float* mic,
     const float* nearend,
@@ -200,6 +248,12 @@ void capture_postprocess_callback(
     const float* mix,
     size_t frames,
     void* user_data) {
+
+    // Write audio data to WAV files
+    if (g_recordings.mic && mic) sf_write_float(g_recordings.mic, mic, frames);
+    if (g_recordings.nearend && nearend) sf_write_float(g_recordings.nearend, nearend, frames);
+    if (g_recordings.farend && farend) sf_write_float(g_recordings.farend, farend, frames);
+    if (g_recordings.mix && mix) sf_write_float(g_recordings.mix, mix, frames);
 
     if (!user_data) return;
 
@@ -491,6 +545,13 @@ std::wstring StartRecognition(const std::string& config_file_path, const Channel
         return L"Failed to initialize audio processing";
     }
 
+    // Save the audio at its different stages when enabled in the "output" configuration
+    const auto& output_config = ConfigLoader::getOutputConfig();
+    if (output_config.save_audio_files_enabled) {
+        std::wstring error = OpenRecordings(output_config.save_audio_files_directory, sdk->sampleRate());
+        if (!error.empty()) return error;
+    }
+
     // Start real-time audio processing with ASR callback
     StartRecognizers(channels);
     if (!sdk->start(capture_postprocess_callback, const_cast<Channels*>(&channels))) {
@@ -515,7 +576,7 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
     if (__argc > 2) {
         return Fail(L"Usage: nvoiceai_realtime_sherpa_asr_overlay [config_file_path]");
     }
-    std::string config_file_path = (__argc == 2) ? __argv[1] : "configs/config_sherpa_asr.json";
+    std::string config_file_path = (__argc == 2) ? __argv[1] : "configs/config_sherpa_asr_overlay.json";
     EnterSdkFolder(config_file_path);
 
     // The system audio usually speaks much more than the user, so its captions are smaller
@@ -544,6 +605,9 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE, LPSTR, int) {
 
     startup.join();
     if (sdk) sdk->stop();
+    // Destroying the SDK ends its device monitoring too, so no more audio can arrive while the files close
+    sdk.reset();
+    CloseRecordings();
     StopRecognizers(channels);
     for (Channel* channel : channels) {
         DestroyWindow(channel->window);

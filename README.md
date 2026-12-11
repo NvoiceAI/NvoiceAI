@@ -38,7 +38,8 @@ The parameters that confgures the library-provided or built-in audio processing 
 |------|---------|
 | `configs/config.json` | Default configuration (also used by `offline_audio_processor`) |
 | `configs/config_simple.json` | `nvoiceai_realtime_simple` / `nvoiceai_realtime_simple_c` |
-| `configs/config_sherpa_asr.json` | `nvoiceai_realtime_sherpa_asr` / `nvoiceai_realtime_sherpa_asr_c` / `nvoiceai_realtime_sherpa_asr_overlay` |
+| `configs/config_sherpa_asr.json` | `nvoiceai_realtime_sherpa_asr` / `nvoiceai_realtime_sherpa_asr_c` |
+| `configs/config_sherpa_asr_overlay.json` | `nvoiceai_realtime_sherpa_asr_overlay` (speech recognition plus saving the audio files) |
 | `configs/config_cactus_needle.json` | `nvoiceai_realtime_cactus_needle_asr` |
 
 
@@ -250,7 +251,7 @@ The examples:
 `nvoiceai_realtime_sherpa_asr_overlay` runs the same pipeline as `nvoiceai_realtime_sherpa_asr`, but shows the recognized speech in two small translucent windows instead of the console:
 
 ```powershell
-  .\build\Release\nvoiceai_realtime_sherpa_asr_overlay.exe [configs\config_sherpa_asr.json]
+  .\build\Release\nvoiceai_realtime_sherpa_asr_overlay.exe [configs\config_sherpa_asr_overlay.json]
 ```
 
 - Drag a window to move it, drag its bottom-right corner to resize it, and click the `x` in its top-right corner (or close it from the taskbar) to close it. The example quits when both windows are closed

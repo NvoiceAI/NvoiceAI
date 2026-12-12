@@ -95,7 +95,7 @@ Write-Host ""
 
 Write-Host "Checking vcpkg packages..." -ForegroundColor Blue
 
-$RequiredPackages = @("pkgconf", "spdlog", "portaudio", "libsndfile", "abseil")
+$RequiredPackages = @("pkgconf", "spdlog", "portaudio", "libsndfile", "abseil", "glfw3")
 
 # Get list of installed packages
 $InstalledPackages = & $VcpkgExe list 2>&1
@@ -175,12 +175,12 @@ Write-Host ""
 # Build the project
 Write-Host "Building project..." -ForegroundColor Blue
 Write-Host "  Building targets: nvoiceai_realtime_simple and offline_audio_processor" -ForegroundColor Yellow
-Write-Host "  Also building: nvoiceai_realtime_sherpa_asr, nvoiceai_realtime_sherpa_asr_c and nvoiceai_realtime_sherpa_asr_overlay" -ForegroundColor Yellow
+Write-Host "  Also building: nvoiceai_realtime_sherpa_asr, nvoiceai_realtime_sherpa_asr_c, nvoiceai_realtime_sherpa_asr_overlay and nvoiceai_realtime_sherpa_asr_overlay_imgui" -ForegroundColor Yellow
 Write-Host "  Note: nvoiceai_realtime_simple_c requires additional Windows compatibility work" -ForegroundColor Gray
 Write-Host "  Using parallel build for faster compilation..." -ForegroundColor Gray
 
 try {
-    $BuildTargets = @("nvoiceai_realtime_simple", "offline_audio_processor", "nvoiceai_realtime_sherpa_asr", "nvoiceai_realtime_sherpa_asr_c", "nvoiceai_realtime_sherpa_asr_overlay")
+    $BuildTargets = @("nvoiceai_realtime_simple", "offline_audio_processor", "nvoiceai_realtime_sherpa_asr", "nvoiceai_realtime_sherpa_asr_c", "nvoiceai_realtime_sherpa_asr_overlay", "nvoiceai_realtime_sherpa_asr_overlay_imgui")
     
     $BuildArgs = @("--build", ".", "--config", $BuildType)
     foreach ($target in $BuildTargets) {
@@ -273,4 +273,5 @@ Write-Host "  $BuildDir\Release\nvoiceai_realtime_simple.exe" -ForegroundColor W
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_c.exe" -ForegroundColor White
 Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_overlay.exe" -ForegroundColor White
+Write-Host "  $BuildDir\Release\nvoiceai_realtime_sherpa_asr_overlay_imgui.exe" -ForegroundColor White
 Write-Host ""
